@@ -175,9 +175,6 @@ func (s *Server) AddEndpoints(ctx context.Context, endpoints ...*Endpoint) error
 		if e.Handler == nil {
 			return fmt.Errorf("nil handler")
 		}
-		if e.Name == "" {
-			e.Name = pathToTitle(e.Path)
-		}
 		if len(e.Methods) == 0 {
 			if e.Request.Body != nil {
 				e.Methods = []string{http.MethodPost}
@@ -186,6 +183,9 @@ func (s *Server) AddEndpoints(ctx context.Context, endpoints ...*Endpoint) error
 			}
 		} else if len(e.Methods) == 1 && e.Methods[0] == http.MethodGet && e.Request.Body != nil {
 			e.Methods[0] = http.MethodPost
+		}
+		if e.Name == "" {
+			e.Name = pathToTitle(e.Path) + " " + strings.Join(e.Methods, " ")
 		}
 		if err := e.validateAccessPolicy(); err != nil {
 			return err
