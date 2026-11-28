@@ -70,6 +70,7 @@ func (e *Endpoint) validateAccessPolicy() error {
 
 type Request struct {
 	Params  map[string]ROption `json:"params"`
+	Query   map[string]ROption `json:"query"`
 	Headers map[string]ROption `json:"headers"`
 	Body    interface{}        `json:"body"`
 }
@@ -208,15 +209,14 @@ func GenerateOpenAPI(server *Server, endpoints []Endpoint) (*openapi3.T, error) 
 		// openapi3gen usually infers the Go struct name as the schema title.
 		// If the title is empty (e.g., for basic types like string, int, or anonymous structs),
 		// it might not be suitable for a named component schema.
-		if ref.Value.Title != "" {
-			doc.Components.Schemas[ref.Value.Title] = ref
-		} else {
+		if ref.Value.Title == "" {
 			ref.Value.Title = GetStructName(sample)
-			if ref.Value.Title == "" {
-				continue
-			}
-			doc.Components.Schemas[ref.Value.Title] = ref
 		}
+		if ref.Value.Title == "" {
+			continue
+		}
+		ref.Value.Title = sanitizeSchemaName(ref.Value.Title)
+		doc.Components.Schemas[ref.Value.Title] = ref
 	}
 
 	// For rbac.Action, if it's a string or integer alias, `openapi3gen` will correctly
@@ -230,7 +230,10 @@ func GenerateOpenAPI(server *Server, endpoints []Endpoint) (*openapi3.T, error) 
 		if ep.Internal {
 			continue
 		}
-		pi := &openapi3.PathItem{}
+		pi := doc.Paths.Value(ep.Path)
+		if pi == nil {
+			pi = &openapi3.PathItem{}
+		}
 		for _, method := range ep.Methods {
 			op := &openapi3.Operation{
 				Summary:     ep.Description,
@@ -241,6 +244,10 @@ func GenerateOpenAPI(server *Server, endpoints []Endpoint) (*openapi3.T, error) 
 
 			// Path parameters
 			for name, o := range ep.Request.Params {
+				typeName := o.Type
+				if typeName == "" {
+					typeName = openapi3.TypeString
+				}
 				op.Parameters = append(op.Parameters, &openapi3.ParameterRef{
 					Value: &openapi3.Parameter{
 						Name:        name,
@@ -248,9 +255,23 @@ func GenerateOpenAPI(server *Server, endpoints []Endpoint) (*openapi3.T, error) 
 						Required:    o.Required,
 						Description: o.Description,
 
-						// FIX: Specify the schema type for path parameters.
-						// Assuming params are strings as per Request.Params map[string]string.
-						Schema: openapi3.NewSchemaRef("", &openapi3.Schema{Type: &openapi3.Types{openapi3.TypeString}}),
+						Schema: openapi3.NewSchemaRef("", &openapi3.Schema{Type: &openapi3.Types{typeName}}),
+					},
+				})
+			}
+
+			// Query parameters are distinct from path parameters. Keeping them in
+			// Request.Params made generated clients put filters in the URL path.
+			for name, o := range ep.Request.Query {
+				typeName := o.Type
+				if typeName == "" {
+					typeName = openapi3.TypeString
+				}
+				op.Parameters = append(op.Parameters, &openapi3.ParameterRef{
+					Value: &openapi3.Parameter{
+						Name: name, In: "query", Required: o.Required,
+						Description: o.Description,
+						Schema:      openapi3.NewSchemaRef("", &openapi3.Schema{Type: &openapi3.Types{typeName}}),
 					},
 				})
 			}
@@ -355,6 +376,15 @@ func GenerateOpenAPI(server *Server, endpoints []Endpoint) (*openapi3.T, error) 
 	}
 
 	return doc, nil
+}
+
+func sanitizeSchemaName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, name)
 }
 
 // GetStructName returns the name of the struct held by the interface.
